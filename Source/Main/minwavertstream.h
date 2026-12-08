@@ -83,6 +83,9 @@ public:
 protected:
     CMiniportWaveRT*            m_pMiniport;
     ULONG                       m_ulPin;
+    ULONG m_ulChannelOffset;
+    LONGLONG m_llLocalTxFrame;
+    LONGLONG m_llLocalRxFrame;
     BOOLEAN                     m_bCapture;
     BOOLEAN                     m_bUnregisterStream;
     ULONG                       m_ulDmaBufferSize;

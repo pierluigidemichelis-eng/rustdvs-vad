@@ -268,6 +268,9 @@ Return Value:
         return ntStatus;
     }
     m_ulPin = Pin_;
+    m_ulChannelOffset = m_pMiniport->GetChannelOffset();
+    m_llLocalTxFrame = 0;
+    m_llLocalRxFrame = 0;
     m_bCapture = Capture_;
     m_ulDmaMovementRate = pWfEx->nAvgBytesPerSec;
 
@@ -1248,6 +1251,14 @@ NTSTATUS CMiniportWaveRTStream::SetState
             break;
 
         case KSSTATE_RUN:
+    {
+        PSHARED_AUDIO_SHM s0 = RustDvsShmGet();
+        if (s0 && s0->magic == SHM_MAGIC) {
+            m_llLocalTxFrame = InterlockedCompareExchange64(&s0->tx_write_frame, 0, 0);
+            LONGLONG rw = InterlockedCompareExchange64(&s0->rx_write_frame, 0, 0);
+            m_llLocalRxFrame = (rw > 480) ? (rw - 480) : 0;
+        }
+    }
             // Start DMA
             LARGE_INTEGER ullPerfCounterTemp;
             ullPerfCounterTemp = KeQueryPerformanceCounter(&m_ullPerformanceCounterFrequency);
@@ -1409,15 +1420,15 @@ VOID CMiniportWaveRTStream::WriteBytes
     }
 
     LONGLONG w = InterlockedCompareExchange64(&shm->rx_write_frame, 0, 0);
-    LONGLONG r = InterlockedCompareExchange64(&shm->rx_read_frame, 0, 0);
-    if (w - r > (LONGLONG)VAD_RING_FRAMES) r = w - (VAD_RING_FRAMES / 2);
+    LONGLONG r = m_llLocalRxFrame;
+    if (w - r > (LONGLONG)VAD_RING_FRAMES || r > w) r = (w > 480) ? (w - 480) : 0;
 
     while (ByteDisplacement >= frameBytes) {
         ULONG fIdx = (ULONG)(r % VAD_RING_FRAMES);
         ULONG base = fIdx * MAX_VAD_CHANNELS;
         bool hasData = (r < w);
         for (USHORT c = 0; c < nCh; c++) {
-            LONG s = (hasData && c < MAX_VAD_CHANNELS) ? shm->rx_samples[base + c] : 0;
+            LONG s = (hasData && (m_ulChannelOffset + c) < MAX_VAD_CHANNELS) ? shm->rx_samples[base + m_ulChannelOffset + c] : 0;
             BYTE* dst = m_pDmaBuffer + bufferOffset;
             if (bits == 16) {
                 *(SHORT*)dst = (SHORT)(s >> 16);
@@ -1433,7 +1444,8 @@ VOID CMiniportWaveRTStream::WriteBytes
         if (hasData) r++;
         ByteDisplacement -= frameBytes;
     }
-    InterlockedExchange64(&shm->rx_read_frame, r);
+    m_llLocalRxFrame = r;
+    if (r > InterlockedCompareExchange64(&shm->rx_read_frame, 0, 0)) InterlockedExchange64(&shm->rx_read_frame, r);
     if (ByteDisplacement > 0) {
         RtlZeroMemory(m_pDmaBuffer + bufferOffset, ByteDisplacement);
     }
@@ -1455,7 +1467,9 @@ VOID CMiniportWaveRTStream::ReadBytes
 
     if (shm == NULL || shm->magic != SHM_MAGIC || frameBytes == 0) return;
 
-    LONGLONG w = InterlockedCompareExchange64(&shm->tx_write_frame, 0, 0);
+    LONGLONG gw = InterlockedCompareExchange64(&shm->tx_write_frame, 0, 0);
+    if (gw - m_llLocalTxFrame > (LONGLONG)VAD_RING_FRAMES || m_llLocalTxFrame > gw + 480) m_llLocalTxFrame = gw;
+    LONGLONG w = m_llLocalTxFrame;
     while (ByteDisplacement >= frameBytes) {
         ULONG fIdx = (ULONG)(w % VAD_RING_FRAMES);
         ULONG base = fIdx * MAX_VAD_CHANNELS;
@@ -1469,13 +1483,14 @@ VOID CMiniportWaveRTStream::ReadBytes
             } else if (bits == 32) {
                 s = *(LONG*)src;
             }
-            if (c < MAX_VAD_CHANNELS) shm->tx_samples[base + c] = s;
+            if ((m_ulChannelOffset + c) < MAX_VAD_CHANNELS) shm->tx_samples[base + m_ulChannelOffset + c] = s;
             bufferOffset = (bufferOffset + bytesPerSample) % m_ulDmaBufferSize;
         }
         w++;
         ByteDisplacement -= frameBytes;
     }
-    InterlockedExchange64(&shm->tx_write_frame, w);
+    m_llLocalTxFrame = w;
+    if (w > InterlockedCompareExchange64(&shm->tx_write_frame, 0, 0)) InterlockedExchange64(&shm->tx_write_frame, w);
 }
 
 //=============================================================================

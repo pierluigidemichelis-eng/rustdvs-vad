@@ -45,7 +45,7 @@ public:
         CMiniportTopologyVirtualAudioDriver(FilterDesc, DeviceMaxChannels),
         m_DeviceType(DeviceType)
     {
-        ASSERT(m_DeviceType == eMicArrayDevice1);
+        ASSERT(m_DeviceType >= eRustDvsIn1_2 && m_DeviceType <= eRustDvsIn31_32);
     }
 
     ~CMicArrayMiniportTopology();
