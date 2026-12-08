@@ -1,5 +1,5 @@
 #pragma once
-#include <ntddk.h>
+#include <ntifs.h>
 
 #define SHM_MAGIC          0x52445653u // "RDVS"
 #define SHM_VERSION        1u
