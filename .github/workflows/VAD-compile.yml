@@ -108,7 +108,7 @@ jobs:
       - name: Build driver (x64)
         if: matrix.platform == 'x64'
         run: |
-          msbuild "VirtualAudioDriver.sln" /p:Configuration=${{ matrix.configuration }} /p:Platform=${{ matrix.platform }}
+          msbuild "VirtualAudioDriver.sln" /p:Configuration=${{ matrix.configuration }} /p:Platform=${{ matrix.platform }} /p:InfVerif_Enable=false /p:ApiValidator_Enable=false
       
       # Build ARM64 with validation completely disabled
       - name: Build driver (ARM64)

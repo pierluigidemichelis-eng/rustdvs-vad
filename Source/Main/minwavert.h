@@ -240,14 +240,7 @@ protected:
         return 0;
     }
 
-    ULONG GetChannelOffset()
-    {
-        if (m_DeviceType >= eRustDvsOut1_2 && m_DeviceType <= eRustDvsOut31_32)
-            return (ULONG)(m_DeviceType - eRustDvsOut1_2) * 2;
-        if (m_DeviceType >= eRustDvsIn1_2 && m_DeviceType <= eRustDvsIn31_32)
-            return (ULONG)(m_DeviceType - eRustDvsIn1_2) * 2;
-        return 0;
-    }
+
 
     BOOL IsSystemRenderPin(ULONG nPinId);
 
