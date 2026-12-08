@@ -1,3 +1,4 @@
+#include "shared_shm.h"
 /*++
 
 Copyright (c) Microsoft Corporation All Rights Reserved
@@ -97,7 +98,8 @@ Environment:
 
     DPF(D_TERSE, ("[DriverUnload]"));
 
-    ReleaseRegistryStringBuffer();
+    RustDvsShmCleanup();
+        ReleaseRegistryStringBuffer();
 
     if (DriverObject == NULL)
     {
@@ -327,6 +329,7 @@ Return Value:
     //
     // Tell the class driver to initialize the driver.
     //
+    RustDvsShmInit();
     ntStatus =  PcInitializeAdapterDriver(DriverObject,
                                           RegistryPathName,
                                           (PDRIVER_ADD_DEVICE)AddDevice);
@@ -360,6 +363,7 @@ Done:
             WdfDriverMiniportUnload(WdfGetDriver());
         }
 
+        RustDvsShmCleanup();
         ReleaseRegistryStringBuffer();
     }
     

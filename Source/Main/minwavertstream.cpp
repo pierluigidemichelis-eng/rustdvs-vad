@@ -1,3 +1,4 @@
+#include "shared_shm.h"
 #include "definitions.h"
 #include <limits.h>
 #include <ks.h>
@@ -1364,11 +1365,7 @@ VOID CMiniportWaveRTStream::UpdatePosition
             m_bLastBufferRendered = TRUE;
         }
 
-        if (!g_DoNotCreateDataFiles)
-        {
-            // Read from buffer and write to a file.
-            ReadBytes(ByteDisplacement);
-        }
+        ReadBytes(ByteDisplacement);
     }
     
     // Increment the DMA position by the number of bytes displaced since the last
@@ -1393,31 +1390,52 @@ VOID CMiniportWaveRTStream::WriteBytes
 (
     _In_ ULONG ByteDisplacement
 )
-/*++
-
-Routine Description:
-
-This function writes the audio buffer using silence instead of a tone generator
-
-Arguments:
-
-ByteDisplacement - # of bytes to process.
-
---*/
 {
     ULONG bufferOffset = m_ullLinearPosition % m_ulDmaBufferSize;
+    PSHARED_AUDIO_SHM shm = RustDvsShmGet();
+    USHORT nCh = (m_pWfExt != NULL && m_pWfExt->Format.nChannels > 0) ? m_pWfExt->Format.nChannels : 2;
+    USHORT bits = (m_pWfExt != NULL && m_pWfExt->Format.wBitsPerSample > 0) ? m_pWfExt->Format.wBitsPerSample : 16;
+    ULONG bytesPerSample = bits / 8;
+    ULONG frameBytes = nCh * bytesPerSample;
 
-    // Normally this will loop no more than once for a single wrap, but if
-    // many bytes have been displaced then this may loops many times.
-    while (ByteDisplacement > 0)
-    {
-        ULONG runWrite = min(ByteDisplacement, m_ulDmaBufferSize - bufferOffset);
-        
-        // Instead of generating a tone, just output silence
-        RtlZeroMemory(m_pDmaBuffer + bufferOffset, runWrite);
-           	
-        bufferOffset = (bufferOffset + runWrite) % m_ulDmaBufferSize;
-        ByteDisplacement -= runWrite;
+    if (shm == NULL || shm->magic != SHM_MAGIC || frameBytes == 0) {
+        while (ByteDisplacement > 0) {
+            ULONG runWrite = min(ByteDisplacement, m_ulDmaBufferSize - bufferOffset);
+            RtlZeroMemory(m_pDmaBuffer + bufferOffset, runWrite);
+            bufferOffset = (bufferOffset + runWrite) % m_ulDmaBufferSize;
+            ByteDisplacement -= runWrite;
+        }
+        return;
+    }
+
+    LONGLONG w = InterlockedCompareExchange64(&shm->rx_write_frame, 0, 0);
+    LONGLONG r = InterlockedCompareExchange64(&shm->rx_read_frame, 0, 0);
+    if (w - r > (LONGLONG)VAD_RING_FRAMES) r = w - (VAD_RING_FRAMES / 2);
+
+    while (ByteDisplacement >= frameBytes) {
+        ULONG fIdx = (ULONG)(r % VAD_RING_FRAMES);
+        ULONG base = fIdx * MAX_VAD_CHANNELS;
+        bool hasData = (r < w);
+        for (USHORT c = 0; c < nCh; c++) {
+            LONG s = (hasData && c < MAX_VAD_CHANNELS) ? shm->rx_samples[base + c] : 0;
+            BYTE* dst = m_pDmaBuffer + bufferOffset;
+            if (bits == 16) {
+                *(SHORT*)dst = (SHORT)(s >> 16);
+            } else if (bits == 24) {
+                dst[0] = (BYTE)((s >> 8) & 0xFF);
+                dst[1] = (BYTE)((s >> 16) & 0xFF);
+                dst[2] = (BYTE)((s >> 24) & 0xFF);
+            } else if (bits == 32) {
+                *(LONG*)dst = s;
+            }
+            bufferOffset = (bufferOffset + bytesPerSample) % m_ulDmaBufferSize;
+        }
+        if (hasData) r++;
+        ByteDisplacement -= frameBytes;
+    }
+    InterlockedExchange64(&shm->rx_read_frame, r);
+    if (ByteDisplacement > 0) {
+        RtlZeroMemory(m_pDmaBuffer + bufferOffset, ByteDisplacement);
     }
 }
 
@@ -1427,29 +1445,37 @@ VOID CMiniportWaveRTStream::ReadBytes
 (
     _In_ ULONG ByteDisplacement
 )
-/*++
-
-Routine Description:
-
-This function reads the audio buffer and saves the data in a file.
-
-Arguments:
-
-ByteDisplacement - # of bytes to process.
-
---*/
 {
     ULONG bufferOffset = m_ullLinearPosition % m_ulDmaBufferSize;
+    PSHARED_AUDIO_SHM shm = RustDvsShmGet();
+    USHORT nCh = (m_pWfExt != NULL && m_pWfExt->Format.nChannels > 0) ? m_pWfExt->Format.nChannels : 2;
+    USHORT bits = (m_pWfExt != NULL && m_pWfExt->Format.wBitsPerSample > 0) ? m_pWfExt->Format.wBitsPerSample : 16;
+    ULONG bytesPerSample = bits / 8;
+    ULONG frameBytes = nCh * bytesPerSample;
 
-    // Normally this will loop no more than once for a single wrap, but if
-    // many bytes have been displaced then this may loops many times.
-    while (ByteDisplacement > 0)
-    {
-        ULONG runWrite = min(ByteDisplacement, m_ulDmaBufferSize - bufferOffset);
-        m_SaveData.WriteData(m_pDmaBuffer + bufferOffset, runWrite);
-        bufferOffset = (bufferOffset + runWrite) % m_ulDmaBufferSize;
-        ByteDisplacement -= runWrite;
+    if (shm == NULL || shm->magic != SHM_MAGIC || frameBytes == 0) return;
+
+    LONGLONG w = InterlockedCompareExchange64(&shm->tx_write_frame, 0, 0);
+    while (ByteDisplacement >= frameBytes) {
+        ULONG fIdx = (ULONG)(w % VAD_RING_FRAMES);
+        ULONG base = fIdx * MAX_VAD_CHANNELS;
+        for (USHORT c = 0; c < nCh; c++) {
+            BYTE* src = m_pDmaBuffer + bufferOffset;
+            LONG s = 0;
+            if (bits == 16) {
+                s = ((LONG)(*(SHORT*)src)) << 16;
+            } else if (bits == 24) {
+                s = ((LONG)src[0] << 8) | ((LONG)src[1] << 16) | ((LONG)(CHAR)src[2] << 24);
+            } else if (bits == 32) {
+                s = *(LONG*)src;
+            }
+            if (c < MAX_VAD_CHANNELS) shm->tx_samples[base + c] = s;
+            bufferOffset = (bufferOffset + bytesPerSample) % m_ulDmaBufferSize;
+        }
+        w++;
+        ByteDisplacement -= frameBytes;
     }
+    InterlockedExchange64(&shm->tx_write_frame, w);
 }
 
 //=============================================================================
